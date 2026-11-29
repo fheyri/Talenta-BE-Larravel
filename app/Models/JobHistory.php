@@ -10,6 +10,11 @@ class JobHistory extends Model
 
     protected $guarded = [];
 
+    protected $casts = [
+        'viewed_at' => 'datetime',
+        'created_at' => 'datetime',
+    ];
+
     public function user()
     {
         return $this->belongsTo(User::class);

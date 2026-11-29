@@ -18,9 +18,8 @@ class PsikotesService
     /**
      * Mulai sesi tes.
      * - Percobaan ke-1..gratis_percobaan (per user per tes) gratis.
-     * - Selebihnya memotong token_cost token, dipotong SAAT MULAI dan tidak dikembalikan
-     *   (baik user submit, waktu habis, maupun aplikasi ditinggal).
-     * - Kalau masih ada sesi yang berjalan, sesi itu dilanjutkan (tidak memotong token lagi).
+     * - Selebihnya memotong token_cost token saat mulai.
+     * - Jika tes belum memiliki soal, ditolak (422) sebelum token dipotong.
      */
     public function start(User $user, PsikotesTest $test): PsikotesAttempt
     {
@@ -28,8 +27,11 @@ class PsikotesService
             throw new ApiException('Tes ini belum tersedia.', 404);
         }
 
+        if (! $test->questions()->exists()) {
+            throw new ApiException('Tes psikotes ini belum memiliki daftar soal.', 422);
+        }
+
         return DB::transaction(function () use ($user, $test) {
-            // kunci baris user supaya dua request bersamaan tidak memakai token yang sama
             $u = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
 
             $running = PsikotesAttempt::where('user_id', $u->id)
@@ -91,7 +93,7 @@ class PsikotesService
      */
     public function answer(PsikotesAttempt $attempt, int $questionId, int $optionId): PsikotesAnswer
     {
-        if ($attempt->status !== 'berjalan' || now()->greaterThanOrEqualTo($attempt->expires_at)) {
+        if ($attempt->status !== 'berjalan' || ($attempt->expires_at !== null && now()->greaterThanOrEqualTo($attempt->expires_at))) {
             throw new ApiException('Waktu tes sudah habis atau sesi sudah selesai.', 422);
         }
 
@@ -106,7 +108,6 @@ class PsikotesService
 
     /**
      * Selesaikan sesi: hitung skor dari jawaban yang sudah tersimpan.
-     * Dipakai oleh tombol submit dan oleh scheduler saat waktu habis (idempotent).
      */
     public function submit(PsikotesAttempt $attempt): PsikotesAttempt
     {
@@ -126,16 +127,45 @@ class PsikotesService
                 ->where('max_skor', '>=', $total)
                 ->first();
 
+            $hasil = $range?->kategori;
+            if (empty($hasil)) {
+                $maxScore = self::computeMaxScore($a->test_id);
+                $pct = $maxScore > 0 ? ($total / $maxScore) * 100 : 0;
+                $hasil = match (true) {
+                    $pct >= 80 => 'Sangat Siap / Sangat Baik',
+                    $pct >= 65 => 'Siap / Baik',
+                    $pct >= 50 => 'Cukup Siap',
+                    default => 'Perlu Pembinaan',
+                };
+            }
+
             $timedOut = $a->expires_at !== null && now()->greaterThanOrEqualTo($a->expires_at);
 
             $a->update([
                 'status' => $timedOut ? 'kedaluwarsa' : 'selesai',
                 'finished_at' => now(),
                 'total_skor' => $total,
-                'hasil' => $range?->kategori,
+                'hasil' => $hasil,
             ]);
 
             return $a;
         });
+    }
+
+    public static function computeMaxScore(int $testId): int
+    {
+        $questions = PsikotesQuestion::where('test_id', $testId)
+            ->with('options:id,question_id,skor')
+            ->get(['id', 'test_id']);
+
+        $sum = 0;
+        foreach ($questions as $q) {
+            $maxOpt = $q->options->max('skor');
+            if ($maxOpt !== null) {
+                $sum += (int) $maxOpt;
+            }
+        }
+
+        return $sum;
     }
 }

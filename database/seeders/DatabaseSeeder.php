@@ -11,6 +11,8 @@ class DatabaseSeeder extends Seeder
         $this->call([
             TokenPackageSeeder::class,
             SuperAdminSeeder::class,
+            DemoContentSeeder::class,
+            PsikotesContentSeeder::class,
         ]);
     }
 }

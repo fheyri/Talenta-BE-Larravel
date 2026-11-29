@@ -23,7 +23,8 @@ class PaymentService
     }
 
     /**
-     * Buat transaksi pembelian token dan minta snap_token ke Midtrans.
+     * Buat transaksi pembelian token; pakai Midtrans bila server_key tersedia,
+     * atau fallback mode sandbox lokal saat pengembangan.
      */
     public function createPurchase(User $user, TokenPackage $package): Payment
     {
@@ -41,6 +42,16 @@ class PaymentService
             'amount' => $package->harga,
             'status' => 'pending',
         ]);
+
+        $serverKey = trim((string) config('services.midtrans.server_key'));
+        if ($serverKey === '') {
+            $payment->update([
+                'snap_token' => 'SANDBOX-' . $payment->order_id,
+                'raw_response' => ['mode' => 'sandbox_local'],
+            ]);
+
+            return $payment;
+        }
 
         $snapToken = Snap::getSnapToken([
             'transaction_details' => [
@@ -65,8 +76,56 @@ class PaymentService
     }
 
     /**
-     * Dipanggil oleh webhook Midtrans. Status "paid" HANYA boleh berubah lewat sini.
-     * Aman dipanggil berulang (idempotent): token hanya dikreditkan sekali per pembayaran.
+     * Konfirmasi pembayaran mode sandbox lokal (hanya saat MIDTRANS_SERVER_KEY kosong atau testing).
+     */
+    public function confirmSandboxPurchase(User $user, string $orderId, string $paymentType = 'qris'): array
+    {
+        $hasMidtransKey = trim((string) config('services.midtrans.server_key')) !== '';
+        if ($hasMidtransKey && ! app()->environment('local', 'testing')) {
+            throw new ApiException('Konfirmasi harus melalui webhook Midtrans.', 403);
+        }
+
+        return DB::transaction(function () use ($user, $orderId, $paymentType) {
+            $payment = Payment::where('order_id', $orderId)->lockForUpdate()->firstOrFail();
+
+            if ($payment->user_id !== $user->id) {
+                throw new ApiException('Transaksi ini bukan milikmu.', 403);
+            }
+
+            $lockedUser = User::withTrashed()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+
+            if ($payment->status !== 'paid') {
+                $payment->update([
+                    'status' => 'paid',
+                    'payment_type' => $paymentType,
+                    'gateway_transaction_id' => 'SBX-' . $payment->order_id,
+                    'paid_at' => now(),
+                ]);
+
+                $lockedUser->increment('token_balance', (int) $payment->jumlah_token);
+                $lockedUser->refresh();
+
+                TokenTransaction::create([
+                    'user_id' => $lockedUser->id,
+                    'tipe' => 'purchase',
+                    'jumlah' => (int) $payment->jumlah_token,
+                    'saldo_setelah' => (int) $lockedUser->token_balance,
+                    'payment_id' => $payment->id,
+                    'keterangan' => 'Pembelian ' . $payment->jumlah_token . ' token (' . strtoupper($paymentType) . ')',
+                ]);
+            }
+
+            return [
+                'order_id' => $payment->order_id,
+                'status' => $payment->status,
+                'jumlah_token' => (int) $payment->jumlah_token,
+                'token_balance' => (int) $lockedUser->token_balance,
+            ];
+        });
+    }
+
+    /**
+     * Dipanggil oleh webhook Midtrans. Status "paid" HANYA boleh berubah lewat sini saat produksi.
      */
     public function handleNotification(array $payload): void
     {
@@ -114,12 +173,13 @@ class PaymentService
             if ($status === 'paid') {
                 $user = User::withTrashed()->whereKey($payment->user_id)->lockForUpdate()->firstOrFail();
                 $user->increment('token_balance', (int) $payment->jumlah_token);
+                $user->refresh();
 
                 TokenTransaction::create([
                     'user_id' => $user->id,
                     'tipe' => 'purchase',
                     'jumlah' => (int) $payment->jumlah_token,
-                    'saldo_setelah' => $user->token_balance,
+                    'saldo_setelah' => (int) $user->token_balance,
                     'payment_id' => $payment->id,
                     'keterangan' => 'Pembelian ' . $payment->jumlah_token . ' token',
                 ]);

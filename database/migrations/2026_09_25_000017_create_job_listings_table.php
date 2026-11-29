@@ -26,7 +26,9 @@ return new class extends Migration
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamps();
             $table->index(['status', 'deadline']);
-            $table->fullText(['judul', 'deskripsi']);
+            if (in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb', 'pgsql'], true)) {
+                $table->fullText(['judul', 'deskripsi']);
+            }
         });
     }
 

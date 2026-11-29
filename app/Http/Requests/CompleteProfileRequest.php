@@ -20,10 +20,11 @@ class CompleteProfileRequest extends FormRequest
             'nis' => ['nullable', 'string', 'max:30'],
             'kelas' => ['nullable', 'string', 'max:50'],
             'no_hp' => ['nullable', 'string', 'max:20'],
+            'phone' => ['nullable', 'string', 'max:20'],
             'bio' => ['nullable', 'string'],
             'alamat' => ['nullable', 'string'],
             'angkatan' => ['nullable', 'integer'],
-            'status_karier' => ['nullable', 'string', 'in:bekerja,wirausaha,pendidikan,lainnya'],
+            'status_karier' => ['nullable', 'string', 'in:bekerja,wirausaha,pendidikan,lainnya,kuliah,mencari_kerja'],
         ];
     }
 }
